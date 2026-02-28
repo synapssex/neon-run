@@ -1396,7 +1396,7 @@
 
             const jumpHeld=keys[' ']||keys['w']||keys['arrowup']||gpState.jump;
             if(!jumpHeld&&this.vy<-4)this.vy*=0.87;
-            if(!this.isDashing){ this.vy+=GRAVITY; if(this.vy>MAX_FALL)this.vy=MAX_FALL; }
+            if(!this.isDashing){ this.vy+=GRAVITY*(this._gravMult||1); if(this.vy>MAX_FALL)this.vy=MAX_FALL; }
             this.x+=this.vx;this.y+=this.vy;
 
             // Platform collision
@@ -2408,7 +2408,9 @@
             setTimeout(()=>{ ov.style.display='none'; },700);
             loadLevel(0,false);
             showLevelBanner(LEVELS[0].name);
-            gameRunning=true;updateHud();soundLevelUp();startMusic();
+            gameRunning=true;updateHud();
+            // Defer music and SFX slightly so the first render frame isn't blocked
+            setTimeout(()=>{ soundLevelUp(); startMusic(); }, 80);
         }
     }
 
@@ -2484,8 +2486,8 @@
 
     // ─── Continue button ────────────────────────────────────────────────────────
     document.getElementById('continueBtn').addEventListener('click', () => {
-        getAudioCtx();
-        startingLives = parseInt(document.getElementById('livesSelect').value, 10);
+        try { const ac = getAudioCtx(); if(ac.state === 'suspended') ac.resume(); } catch(e){}
+        startingLives = getDiff().lives;
         currentLevel = savedLevel;
         lives = savedLives;
         score = savedScore;
@@ -2497,14 +2499,17 @@
         setTimeout(()=>{ ov.style.display='none'; },700);
         loadLevel(currentLevel, checkpoint ? true : false);
         showLevelBanner('SECTOR 0' + (currentLevel+1) + ' · CONTINUE');
-        gameRunning=true;updateHud();startMusic();
+        gameRunning=true;updateHud();
+        setTimeout(()=>startMusic(), 80);
         stopMenuBg();
     });
 
     // ─── Start / New Game button ────────────────────────────────────────────────
     document.getElementById('startBtn').addEventListener('click',()=>{
-        getAudioCtx();
-        startingLives=parseInt(document.getElementById('livesSelect').value,10);
+        // Warm up AudioContext immediately on click (before any heavy work)
+        try { const ac = getAudioCtx(); if(ac.state === 'suspended') ac.resume(); } catch(e){}
+        // Use difficulty lives, not the livesSelect (livesSelect is legacy — keep for non-diff games)
+        startingLives = getDiff().lives;
         resetGame(true);
     });
 
@@ -3143,10 +3148,11 @@
     // ═══════════════════════════════════════════════════════════════════════════
     // These run BEFORE game start and are applied by patching values at level load
     function applyDifficultyToPlayer(player) {
+        const diff = getDiff();
         // Jump boost upgrade
         const jb = getUpgradeLevel('jump_boost');
-        if(jb>0) player._jumpForce = JUMP_FORCE * (1 + jb*0.15);
-        else player._jumpForce = JUMP_FORCE;
+        if(jb>0) player._jumpForce = JUMP_FORCE * (1 + jb*0.15) * diff.gravMult;
+        else player._jumpForce = JUMP_FORCE * diff.gravMult;
         // Speed upgrade
         const sp = getUpgradeLevel('speed');
         player._moveSpeed = MOVE_SPEED * (1 + sp*0.10);
@@ -3159,8 +3165,10 @@
         // Dash cooldown reduction
         const dc = getUpgradeLevel('dash_cooldown');
         player._dashCooldownMax = Math.round(DASH_COOLDOWN * (1 - dc*0.2));
-        // Difficulty invincibility
-        player._invFrames = getDiff().invFrames;
+        // Difficulty invincibility frames
+        player._invFrames = diff.invFrames;
+        // Gravity multiplier — stored on player so update() can use it
+        player._gravMult = diff.gravMult;
     }
 
     // Patch magnet into star collection (checked in update)
@@ -3194,8 +3202,9 @@
         if(playerObj) {
             applyDifficultyToPlayer(playerObj);
         }
-        // Apply difficulty to enemies
-        enemyObjs.forEach(e => { e.vx = getDiff().enemySpeed * (e.vx>0?1:-1); });
+        // Apply difficulty speed directly to enemies (preset value = actual px/frame speed)
+        const diffSpeed = getDiff().enemySpeed;
+        enemyObjs.forEach(e => { e.vx = diffSpeed * (e.vx >= 0 ? 1 : -1); });
     };
 
     // ─── Monkey-patch _takeDamage to use difficulty inv frames + shield ────────
@@ -3515,12 +3524,6 @@
         _origTriggerDeath();
     };
 
-    // ─── Apply difficulty starting lives when new game starts ─────────────────
-    const _origStartBtn = document.getElementById('startBtn');
-    _origStartBtn.addEventListener('click', () => {
-        startingLives = getDiff().lives;
-    }, true);
-
     // ─── Show difficulty badge in HUD ─────────────────────────────────────────
     function showDiffBadge() {
         const d = getDiff();
@@ -3563,6 +3566,12 @@
             setTimeout(showDiffBadge, 100);
         }
     };
+
+    // Warm up AudioContext on first any click anywhere — ensures it's ready before Play
+    document.addEventListener('click', function warmAudio() {
+        try { const ac = getAudioCtx(); if(ac.state === 'suspended') ac.resume(); } catch(e){}
+        document.removeEventListener('click', warmAudio);
+    }, { once: true });
 
     // ═══════════════════════════════════════════════════════════════════════════
     // ─── FONT LOADING ──────────────────────────────────────────────────────────
